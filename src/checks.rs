@@ -57,6 +57,7 @@ pub fn diagnose_typed(_args: DiagnoseArgs) -> Vec<Finding> {
         check_gpu_perf(),
         check_shader_cache(),
         check_download_contention(),
+        check_split_steam_roots(),
         check_vrr(),
         check_dev_toolchain(),
         check_kde_apps(),
@@ -410,6 +411,31 @@ fn check_shader_cache() -> Option<Finding> {
 
 /// Steam downloading while a game runs starves the render thread (CPU decompression +
 /// disk writeback), which presents as stutter that lowering graphics settings won't fix.
+fn check_split_steam_roots() -> Option<Finding> {
+    split_steam_roots_finding(&crate::saves::layout::steam_roots_with_data(&home()))
+}
+
+/// Save backup reads one Steam root; data in a second one goes unbacked.
+fn split_steam_roots_finding(roots: &[PathBuf]) -> Option<Finding> {
+    let (used, rest) = roots.split_first()?;
+    if rest.is_empty() {
+        return None;
+    }
+    let others: Vec<String> = rest.iter().map(|p| p.display().to_string()).collect();
+    Some(finding(
+        "steam-split-roots",
+        Severity::Warn,
+        "Steam data in more than one install",
+        format!(
+            "game saves are read from {} only; {} also holds Steam data and is not backed up. \
+             Remove the install you no longer use.",
+            used.display(),
+            others.join(", ")
+        ),
+        None,
+    ))
+}
+
 fn check_download_contention() -> Option<Finding> {
     let libraries = crate::saves::layout::all_steam_libraries(&home());
     if libraries.is_empty() {

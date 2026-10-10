@@ -227,11 +227,35 @@ pub(crate) const STEAM_ROOTS: [&str; 3] = [
     ".var/app/com.valvesoftware.Steam/.local/share/Steam",
 ];
 
-pub fn steam_root(home: &Path) -> Option<PathBuf> {
-    STEAM_ROOTS
+fn holds_data(root: &Path) -> bool {
+    root.join("steamapps").is_dir() || root.join("userdata").is_dir()
+}
+
+/// Every root holding Steam data, in [`STEAM_ROOTS`] order.
+pub fn steam_roots_with_data(home: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = STEAM_ROOTS
         .iter()
         .map(|r| home.join(r))
-        .find(|p| p.is_dir())
+        .filter(|p| holds_data(p))
+        .collect();
+    dedup_canonical(&mut roots);
+    roots
+}
+
+/// The first root holding Steam data (`steamapps` or `userdata`); failing
+/// that, the first that exists. A leftover empty native dir must not shadow a
+/// Flatpak install.
+pub fn steam_root(home: &Path) -> Option<PathBuf> {
+    let present: Vec<PathBuf> = STEAM_ROOTS
+        .iter()
+        .map(|r| home.join(r))
+        .filter(|p| p.is_dir())
+        .collect();
+    present
+        .iter()
+        .find(|p| holds_data(p))
+        .or_else(|| present.first())
+        .cloned()
 }
 
 /// Libraries under every Steam root present (native and Flatpak), deduped.
@@ -435,5 +459,59 @@ mod tests {
         fs::write(native.join("steamapps/libraryfolders.vdf"), &vdf).unwrap();
         fs::write(flatpak.join("steamapps/libraryfolders.vdf"), &vdf).unwrap();
         assert_eq!(all_steam_libraries(t.path()), vec![native, extra, flatpak]);
+    }
+
+    #[test]
+    fn flatpak_only_host_detects_and_classifies() {
+        let t = TempDir::new();
+        let h = t.path();
+        let flat = h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        fs::create_dir_all(flat.join("userdata/64751656")).unwrap();
+        fs::create_dir_all(flat.join("steamapps/common")).unwrap();
+        // An empty native dir left by an uninstall must not win.
+        fs::create_dir_all(h.join(".local/share/Steam")).unwrap();
+        let l = Layout::detect(h);
+        assert_eq!(l.steam_root(), Some(flat.as_path()));
+        let k = |p: &Path| key(&l, p).map(|x| (x.0, x.2));
+        assert_eq!(
+            k(&flat.join("userdata/64751656/440/remote/a")),
+            Some(("steam-userdata".into(), "440/remote/a".into()))
+        );
+        assert_eq!(
+            k(&flat.join("steamapps/common/Game/saves/a")),
+            Some(("steam-common".into(), "Game/saves/a".into()))
+        );
+        assert_eq!(l.sole_steam_user(), Some(flat.join("userdata/64751656")));
+    }
+
+    #[test]
+    fn roots_with_data_dedup_the_legacy_symlink() {
+        let t = TempDir::new();
+        let h = t.path();
+        let native = h.join(".local/share/Steam");
+        fs::create_dir_all(native.join("steamapps")).unwrap();
+        fs::create_dir_all(h.join(".steam")).unwrap();
+        std::os::unix::fs::symlink(&native, h.join(".steam/steam")).unwrap();
+        assert_eq!(steam_roots_with_data(h), vec![native.clone()]);
+        let flat = h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        fs::create_dir_all(flat.join("userdata")).unwrap();
+        assert_eq!(steam_roots_with_data(h), vec![native, flat]);
+    }
+
+    #[test]
+    fn root_with_steam_data_is_preferred_and_native_wins_ties() {
+        let t = TempDir::new();
+        let h = t.path();
+        let native = h.join(".local/share/Steam");
+        let flat = h.join(".var/app/com.valvesoftware.Steam/.local/share/Steam");
+        fs::create_dir_all(native.join("steamapps")).unwrap();
+        fs::create_dir_all(flat.join("steamapps")).unwrap();
+        assert_eq!(steam_root(h), Some(native));
+        let bare = TempDir::new();
+        fs::create_dir_all(bare.path().join(".steam/steam")).unwrap();
+        assert_eq!(
+            steam_root(bare.path()),
+            Some(bare.path().join(".steam/steam"))
+        );
     }
 }
