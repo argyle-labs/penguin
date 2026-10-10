@@ -409,8 +409,6 @@ fn check_shader_cache() -> Option<Finding> {
     }
 }
 
-/// Steam downloading while a game runs starves the render thread (CPU decompression +
-/// disk writeback), which presents as stutter that lowering graphics settings won't fix.
 fn check_split_steam_roots() -> Option<Finding> {
     split_steam_roots_finding(&crate::saves::layout::steam_roots_with_data(&home()))
 }
@@ -436,6 +434,8 @@ fn split_steam_roots_finding(roots: &[PathBuf]) -> Option<Finding> {
     ))
 }
 
+/// Steam downloading while a game runs starves the render thread (CPU decompression +
+/// disk writeback), which presents as stutter that lowering graphics settings won't fix.
 fn check_download_contention() -> Option<Finding> {
     let libraries = crate::saves::layout::all_steam_libraries(&home());
     if libraries.is_empty() {
