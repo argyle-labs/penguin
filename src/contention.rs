@@ -5,6 +5,10 @@
 //! original values are saved first; the next diagnose after the game exits
 //! offers `download-contention-restore`. Raising priority back can need
 //! `RLIMIT_NICE` or root, so restore may report threads it could not reset.
+//! Entries are keyed by pid, tid and the thread's start time, so a tid reused
+//! by an unrelated thread is never touched. Threads Steam started after the
+//! repair inherit the lowered priority; restore resets those to their
+//! process's saved main-thread values.
 //!
 //! The durable step flips an existing `"AllowDownloadsDuringGameplay" "1"` to
 //! `"0"`. Steam rewrites its vdfs on exit, so it runs only while Steam is not
@@ -26,7 +30,10 @@ pub(crate) struct Env<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Saved {
+    pub pid: u32,
     pub tid: u32,
+    /// `starttime` from `stat`, in clock ticks since boot.
+    pub start: u64,
     pub nice: i32,
     /// `ionice -c` class (0 none, 1 realtime, 2 best-effort, 3 idle) and level.
     pub io_class: u8,
@@ -82,6 +89,54 @@ pub(crate) fn threads(env: &Env, pid: u32) -> Vec<u32> {
 pub(crate) fn nice_of(stat: &str) -> Option<i32> {
     let rest = &stat[stat.rfind(')')? + 1..];
     rest.split_whitespace().nth(16)?.parse().ok()
+}
+
+/// Start time: field 22 of `stat`.
+pub(crate) fn start_of(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// One live thread of this user's Steam: `(pid, tid, start, nice)`.
+fn live_threads(env: &Env) -> Vec<(u32, u32, u64, i32)> {
+    steam_pids(env)
+        .into_iter()
+        .flat_map(|pid| {
+            threads(env, pid).into_iter().filter_map(move |tid| {
+                let stat = task_stat(env, pid, tid)?;
+                Some((pid, tid, start_of(&stat)?, nice_of(&stat)?))
+            })
+        })
+        .collect()
+}
+
+/// Absolute nice. util-linux `renice -n` is absolute unless `POSIXLY_CORRECT`
+/// is set, which turns it into an increment, so that is cleared.
+fn set_nice(env: &Env, tid: u32, nice: i32) -> bool {
+    let (n, t) = (nice.to_string(), tid.to_string());
+    (env.run)(
+        "env",
+        &["-u", "POSIXLY_CORRECT", "renice", "-n", &n, "-p", &t],
+    )
+    .is_some()
+}
+
+fn set_io(env: &Env, tid: u32, class: u8, prio: u8) -> bool {
+    let (c, n, t) = (class.to_string(), prio.to_string(), tid.to_string());
+    let args: Vec<&str> = if matches!(class, 1 | 2) {
+        vec!["-c", &c, "-n", &n, "-p", &t]
+    } else {
+        vec!["-c", &c, "-p", &t]
+    };
+    (env.run)("ionice", &args).is_some()
+}
+
+fn thread_exists(env: &Env, pid: u32, tid: u32) -> bool {
+    env.proc_root
+        .join(pid.to_string())
+        .join("task")
+        .join(tid.to_string())
+        .is_dir()
 }
 
 /// `ionice -p` output: `idle`, `best-effort: prio 4`, `none: prio 4`, ...
@@ -200,41 +255,42 @@ pub(crate) fn repair(env: &Env, confirm: bool) -> (bool, String) {
     if !pids.is_empty() {
         let mut saved = load_saved(env);
         let mut targets = Vec::new();
-        for pid in &pids {
-            for tid in threads(env, *pid) {
-                let (Some(nice), Some((io_class, io_prio))) = (
-                    task_stat(env, *pid, tid).as_deref().and_then(nice_of),
-                    (env.run)("ionice", &["-p", &tid.to_string()])
-                        .as_deref()
-                        .and_then(parse_ionice),
-                ) else {
-                    continue;
-                };
-                // Keep the first saved value: a second repair must not record
-                // the already-lowered priority as the original.
-                if !saved.iter().any(|s| s.tid == tid) {
-                    saved.push(Saved {
-                        tid,
-                        nice,
-                        io_class,
-                        io_prio,
-                    });
-                }
-                targets.push(tid);
+        for (pid, tid, start, nice) in live_threads(env) {
+            let Some((io_class, io_prio)) = (env.run)("ionice", &["-p", &tid.to_string()])
+                .as_deref()
+                .and_then(parse_ionice)
+            else {
+                continue;
+            };
+            // Keep the first saved value: a second repair must not record
+            // the already-lowered priority as the original.
+            if !saved
+                .iter()
+                .any(|s| (s.pid, s.tid, s.start) == (pid, tid, start))
+            {
+                saved.push(Saved {
+                    pid,
+                    tid,
+                    start,
+                    nice,
+                    io_class,
+                    io_prio,
+                });
             }
+            targets.push((pid, tid));
         }
         if let Err(e) = save(env, &saved) {
             return (false, format!("save original priorities: {e}"));
         }
-        for tid in &targets {
-            let t = tid.to_string();
-            if (env.run)("renice", &["-n", "19", "-p", &t]).is_none()
-                || (env.run)("ionice", &["-c", "3", "-p", &t]).is_none()
-            {
+        let mut lowered = 0;
+        for (pid, tid) in &targets {
+            if set_nice(env, *tid, 19) && set_io(env, *tid, 3, 0) {
+                lowered += 1;
+            } else if thread_exists(env, *pid, *tid) {
                 return (false, format!("could not deprioritize Steam thread {tid}"));
             }
         }
-        done.push(format!("deprioritized {} Steam thread(s)", targets.len()));
+        done.push(format!("deprioritized {lowered} Steam thread(s)"));
     } else {
         for f in &files {
             if !steam_pids(env).is_empty() {
@@ -271,8 +327,10 @@ fn save(env: &Env, saved: &[Saved]) -> std::io::Result<()> {
     crate::saves::fsx::atomic_write(&env.state_file, &json, crate::saves::fsx::NewMode::Private)
 }
 
-/// Put saved priorities back on threads that still exist. Threads that could
-/// not be reset stay recorded for the next attempt.
+/// Put saved priorities back on threads that still exist, and reset threads
+/// Steam started since the repair that still run at nice 19 / idle. Entries
+/// whose thread is gone (or whose tid now names another thread) are dropped;
+/// threads that could not be reset stay recorded for the next attempt.
 pub(crate) fn restore(env: &Env, confirm: bool) -> (bool, String) {
     let saved = load_saved(env);
     if saved.is_empty() {
@@ -287,30 +345,57 @@ pub(crate) fn restore(env: &Env, confirm: bool) -> (bool, String) {
             ),
         );
     }
-    let live: Vec<u32> = steam_pids(env)
-        .into_iter()
-        .flat_map(|p| threads(env, p))
-        .collect();
+    let live = live_threads(env);
     let mut failed = Vec::new();
     let mut restored = 0;
+    let apply = |pid: u32, tid: u32, s: &Saved, failed: &mut Vec<Saved>| -> bool {
+        if set_nice(env, tid, s.nice) && set_io(env, tid, s.io_class, s.io_prio) {
+            return true;
+        }
+        // A thread that exited between the read and the write is not a failure.
+        if thread_exists(env, pid, tid) {
+            failed.push(Saved {
+                pid,
+                tid,
+                ..s.clone()
+            });
+        }
+        false
+    };
     for s in &saved {
-        if !live.contains(&s.tid) {
-            continue;
-        }
-        let t = s.tid.to_string();
-        let nice = s.nice.to_string();
-        let mut io: Vec<String> = vec!["-c".into(), s.io_class.to_string()];
-        if matches!(s.io_class, 1 | 2) {
-            io.extend(["-n".into(), s.io_prio.to_string()]);
-        }
-        io.extend(["-p".into(), t.clone()]);
-        let io: Vec<&str> = io.iter().map(String::as_str).collect();
-        if (env.run)("renice", &["-n", &nice, "-p", &t]).is_some()
-            && (env.run)("ionice", &io).is_some()
+        if live
+            .iter()
+            .any(|l| (l.0, l.1, l.2) == (s.pid, s.tid, s.start))
+            && apply(s.pid, s.tid, s, &mut failed)
         {
             restored += 1;
-        } else {
-            failed.push(s.clone());
+        }
+    }
+    for &(pid, tid, start, nice) in &live {
+        if nice != 19
+            || saved
+                .iter()
+                .any(|s| (s.pid, s.tid, s.start) == (pid, tid, start))
+        {
+            continue;
+        }
+        // Only processes this repair lowered; their main thread's original is
+        // the value a new thread would have inherited.
+        let Some(main) = saved.iter().find(|s| s.pid == pid && s.tid == pid) else {
+            continue;
+        };
+        let idle = (env.run)("ionice", &["-p", &tid.to_string()])
+            .as_deref()
+            .and_then(parse_ionice)
+            .is_some_and(|(c, _)| c == 3);
+        if idle {
+            let entry = Saved {
+                start,
+                ..main.clone()
+            };
+            if apply(pid, tid, &entry, &mut failed) {
+                restored += 1;
+            }
         }
     }
     if let Err(e) = save(env, &failed) {
@@ -336,6 +421,10 @@ mod tests {
     use std::cell::RefCell;
 
     fn proc_task(root: &Path, pid: u32, uid: u32, comm: &str, tids: &[(u32, i32)]) {
+        proc_task_at(root, pid, uid, comm, tids, 500);
+    }
+
+    fn proc_task_at(root: &Path, pid: u32, uid: u32, comm: &str, tids: &[(u32, i32)], start: u64) {
         let p = root.join(pid.to_string());
         write(&p.join("comm"), &format!("{comm}\n"));
         write(
@@ -345,22 +434,40 @@ mod tests {
         for (tid, nice) in tids {
             write(
                 &p.join("task").join(tid.to_string()).join("stat"),
-                &format!("{tid} (steam web) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 {nice} 1 0 0\n"),
+                &format!(
+                    "{tid} (steam web) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 {nice} 1 0 {start}\n"
+                ),
             );
         }
     }
 
     struct Fake {
         calls: RefCell<Vec<String>>,
+        idle: Vec<String>,
     }
 
     impl Fake {
+        fn new() -> Self {
+            Self {
+                calls: RefCell::new(vec![]),
+                idle: vec![],
+            }
+        }
+
         fn run(&self, bin: &str, args: &[&str]) -> Option<String> {
-            self.calls
-                .borrow_mut()
-                .push(format!("{bin} {}", args.join(" ")));
+            let call = if bin == "env" {
+                assert_eq!(&args[..2], ["-u", "POSIXLY_CORRECT"]);
+                args[2..].join(" ")
+            } else {
+                format!("{bin} {}", args.join(" "))
+            };
+            self.calls.borrow_mut().push(call);
             Some(if bin == "ionice" && args.len() == 2 {
-                "best-effort: prio 4".into()
+                if self.idle.iter().any(|t| t == args[1]) {
+                    "idle".into()
+                } else {
+                    "best-effort: prio 4".into()
+                }
             } else {
                 String::new()
             })
@@ -387,6 +494,10 @@ mod tests {
         assert_eq!(parse_ionice("best-effort: prio 4"), Some((2, 4)));
         assert_eq!(parse_ionice("none: prio 4"), Some((0, 4)));
         assert_eq!(parse_ionice("weird"), None);
+        assert_eq!(
+            start_of("12 (a b) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 5 1 0 777"),
+            Some(777)
+        );
     }
 
     #[test]
@@ -396,9 +507,7 @@ mod tests {
         proc_task(&root, 100, 1000, "steam", &[(100, 0), (101, 0)]);
         proc_task(&root, 200, 1001, "steam", &[(200, 0)]);
         proc_task(&root, 300, 1000, "bash", &[(300, 0)]);
-        let fake = Fake {
-            calls: RefCell::new(vec![]),
-        };
+        let fake = Fake::new();
         let run = |b: &str, a: &[&str]| fake.run(b, a);
         let e = env(&t, &run);
         assert_eq!(steam_pids(&e), vec![100]);
@@ -426,9 +535,7 @@ mod tests {
     fn restore_puts_saved_values_back_once() {
         let t = TempDir::new();
         proc_task(&t.path().join("proc"), 100, 1000, "steam", &[(100, 3)]);
-        let fake = Fake {
-            calls: RefCell::new(vec![]),
-        };
+        let fake = Fake::new();
         let run = |b: &str, a: &[&str]| fake.run(b, a);
         let e = env(&t, &run);
         repair(&e, true);
@@ -450,12 +557,10 @@ mod tests {
     fn restore_keeps_threads_it_could_not_reset() {
         let t = TempDir::new();
         proc_task(&t.path().join("proc"), 100, 1000, "steam", &[(100, 0)]);
-        let fake = Fake {
-            calls: RefCell::new(vec![]),
-        };
+        let fake = Fake::new();
         let run = |b: &str, a: &[&str]| fake.run(b, a);
         repair(&env(&t, &run), true);
-        let deny = |b: &str, a: &[&str]| (b != "renice" || a[1] == "19").then(String::new);
+        let deny = |b: &str, a: &[&str]| (b != "env" || a[4] == "19").then(String::new);
         let (ok, msg) = restore(&env(&t, &deny), true);
         assert!(!ok && msg.contains("RLIMIT_NICE"), "{msg}");
         assert!(restore_pending(&env(&t, &deny)));
@@ -484,5 +589,61 @@ mod tests {
             "\t\t\"AllowDownloadsDuringGameplay\"\t\t\"0\"\n\t\t\"Other\"\t\t\"1\"\n"
         );
         assert!(disallow_gameplay_downloads("\"AllowDownloadsDuringGameplay\" \"0\"\n").is_none());
+    }
+
+    #[test]
+    fn restore_skips_reused_tids_and_resets_new_lowered_threads() {
+        let t = TempDir::new();
+        let root = t.path().join("proc");
+        proc_task(&root, 100, 1000, "steam", &[(100, 2), (101, 2)]);
+        let mut fake = Fake::new();
+        {
+            let run = |b: &str, a: &[&str]| fake.run(b, a);
+            repair(&env(&t, &run), true);
+        }
+        // 101 exited and its tid now names a thread with another start time;
+        // 102 started after the repair and inherited nice 19 / idle.
+        fs::remove_dir_all(root.join("100/task/101")).unwrap();
+        proc_task_at(&root, 100, 1000, "steam", &[(101, 19)], 900);
+        proc_task(&root, 100, 1000, "steam", &[(102, 19)]);
+        fake.idle = vec!["101".into(), "102".into()];
+        fake.calls.borrow_mut().clear();
+        let run = |b: &str, a: &[&str]| fake.run(b, a);
+        let (ok, msg) = restore(&env(&t, &run), true);
+        assert!(ok, "{msg}");
+        let calls = fake.calls.borrow().clone();
+        assert!(
+            calls.contains(&"renice -n 2 -p 100".to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"renice -n 2 -p 102".to_string()),
+            "{calls:?}"
+        );
+        assert!(
+            calls.contains(&"renice -n 2 -p 101".to_string()),
+            "new thread at 19/idle: {calls:?}"
+        );
+        assert!(!restore_pending(&env(&t, &run)));
+    }
+
+    #[test]
+    fn a_thread_gone_before_its_write_is_not_a_failure() {
+        let t = TempDir::new();
+        let root = t.path().join("proc");
+        proc_task(&root, 100, 1000, "steam", &[(100, 0)]);
+        let fake = Fake::new();
+        let run = |b: &str, a: &[&str]| fake.run(b, a);
+        repair(&env(&t, &run), true);
+        let vanish = |b: &str, a: &[&str]| {
+            if b == "env" && a[4] != "19" {
+                fs::remove_dir_all(root.join("100/task/100")).ok();
+                return None;
+            }
+            Some(String::new())
+        };
+        let (ok, msg) = restore(&env(&t, &vanish), true);
+        assert!(ok, "{msg}");
+        assert!(!restore_pending(&env(&t, &vanish)));
     }
 }
