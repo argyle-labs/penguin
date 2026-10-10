@@ -15,6 +15,7 @@
 
 pub mod checks;
 pub mod config;
+pub(crate) mod contention;
 pub mod game_saves;
 pub mod process;
 pub mod registration;

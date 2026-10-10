@@ -431,7 +431,26 @@ fn check_download_contention() -> Option<Finding> {
         let busy = read_trim(&p.with_file_name("gpu_busy_percent").to_string_lossy())?;
         starvation_note(&sclk, busy.parse().ok()?)
     });
-    contention_finding(running_game_appid(), active, pending, starvation)
+    let game = running_game_appid();
+    if game.is_none() {
+        let run = |b: &str, a: &[&str]| run_ok(b, a);
+        if crate::contention::restore_pending(&contention_env(&run)) {
+            return Some(finding(
+                "download-contention",
+                Severity::Info,
+                "Steam priority still lowered",
+                "the game has exited; Steam threads still run at the priority set during play"
+                    .into(),
+                Some(repair_spec(
+                    "download-contention-restore",
+                    "Restore Steam's saved CPU and I/O priorities (raising them can need RLIMIT_NICE)",
+                    false,
+                    false,
+                )),
+            ));
+        }
+    }
+    contention_finding(game, active, pending, starvation)
 }
 
 /// `(current, max)` MHz from `pp_dpm_sclk` (`"1: 2400Mhz *"`, `*` = current).
@@ -1088,6 +1107,7 @@ pub fn repair_typed(args: RepairArgs) -> RepairOutcome {
         "suspend-wakeup" => repair_suspend_wakeup(),
         "gpu-perf" => repair_gpu_perf(),
         "download-contention" => repair_download_contention(args.confirm),
+        "download-contention-restore" => repair_download_contention_restore(args.confirm),
         "dev-toolchain" => repair_dev_toolchain(),
         "kde-apps" => repair_kde_apps(),
         "gaming-stack" => repair_gaming_stack(),
@@ -1144,132 +1164,30 @@ fn repair_os_updates() -> (bool, String) {
     )
 }
 
-/// Steam has no command to pause downloads, so the transient step lowers Steam's
-/// CPU and IO priority. The durable step flips an existing
-/// `AllowDownloadsDuringGameplay` to `0`; Steam rewrites its vdfs on exit, so it
-/// only runs while Steam is stopped. Without `confirm` it only reports the plan.
+/// `uid` is the caller's: a privileged run would see root's (no) Steam, so
+/// these repairs run unprivileged.
+fn contention_env(run: &dyn Fn(&str, &[&str]) -> Option<String>) -> crate::contention::Env<'_> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/state"));
+    crate::contention::Env {
+        proc_root: PathBuf::from("/proc"),
+        // SAFETY: getuid has no preconditions and cannot fail.
+        uid: unsafe { libc::getuid() },
+        steam_root: crate::saves::layout::steam_root(&home()),
+        state_file: state.join("raccoon/steam-priority.json"),
+        run,
+    }
+}
+
 fn repair_download_contention(confirm: bool) -> (bool, String) {
-    let pids = steam_pids();
-    let files: Vec<PathBuf> = steam_config_files()
-        .into_iter()
-        .filter(|f| {
-            fs::read_to_string(f)
-                .map(|t| disallow_gameplay_downloads(&t).is_some())
-                .unwrap_or(false)
-        })
-        .collect();
-    let mut plan = Vec::new();
-    if !pids.is_empty() {
-        plan.push(format!("renice 19 + idle IO class for Steam pids {pids:?}"));
-    }
-    if !files.is_empty() {
-        let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
-        plan.push(if pids.is_empty() {
-            format!("set AllowDownloadsDuringGameplay 0 in {}", list.join(", "))
-        } else {
-            format!(
-                "AllowDownloadsDuringGameplay is on in {}; close Steam and re-run to turn it off",
-                list.join(", ")
-            )
-        });
-    }
-    if plan.is_empty() {
-        return (
-            true,
-            "nothing to do: Steam not running and gameplay downloads already off".into(),
-        );
-    }
-    if !confirm {
-        return (
-            true,
-            format!("dry run (confirm to apply): {}", plan.join("; ")),
-        );
-    }
-    let mut done = Vec::new();
-    for pid in &pids {
-        let p = pid.to_string();
-        if run_ok("renice", &["-n", "19", "-p", &p]).is_none()
-            || run_ok("ionice", &["-c", "3", "-p", &p]).is_none()
-        {
-            return (false, format!("could not deprioritize Steam pid {pid}"));
-        }
-    }
-    if !pids.is_empty() {
-        done.push(format!("deprioritized Steam pids {pids:?}"));
-    }
-    if pids.is_empty() {
-        for f in &files {
-            let Some(new) = fs::read_to_string(f)
-                .ok()
-                .and_then(|t| disallow_gameplay_downloads(&t))
-            else {
-                continue;
-            };
-            if let Err(e) = crate::saves::fsx::atomic_write(
-                f,
-                new.as_bytes(),
-                crate::saves::fsx::NewMode::Umask,
-            ) {
-                return (false, format!("write {}: {e}", f.display()));
-            }
-            done.push(format!(
-                "turned off downloads during gameplay in {}",
-                f.display()
-            ));
-        }
-    }
-    (true, done.join("; "))
+    let run = |b: &str, a: &[&str]| run_ok(b, a);
+    crate::contention::repair(&contention_env(&run), confirm)
 }
 
-fn steam_pids() -> Vec<u32> {
-    let Ok(rd) = fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let mut pids: Vec<u32> = rd
-        .flatten()
-        .filter_map(|e| {
-            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
-            (read_trim(&e.path().join("comm").to_string_lossy())? == "steam").then_some(pid)
-        })
-        .collect();
-    pids.sort_unstable();
-    pids
-}
-
-/// Steam's global config plus each user's `localconfig.vdf`.
-fn steam_config_files() -> Vec<PathBuf> {
-    let Some(root) = crate::saves::layout::steam_root(&home()) else {
-        return Vec::new();
-    };
-    let mut files = vec![root.join("config/config.vdf")];
-    if let Ok(rd) = fs::read_dir(root.join("userdata")) {
-        files.extend(
-            rd.flatten()
-                .map(|e| e.path().join("config/localconfig.vdf")),
-        );
-    }
-    files.retain(|f| f.is_file());
-    files
-}
-
-/// `text` with every `"AllowDownloadsDuringGameplay" "1"` set to `"0"`, or
-/// `None` when no line enables it.
-fn disallow_gameplay_downloads(text: &str) -> Option<String> {
-    let mut changed = false;
-    let out: Vec<String> = text
-        .split_inclusive('\n')
-        .map(|line| {
-            let q: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
-            if q.as_slice() == ["AllowDownloadsDuringGameplay", "1"] {
-                changed = true;
-                let i = line.rfind("\"1\"").unwrap_or(0);
-                format!("{}\"0\"{}", &line[..i], &line[i + 3..])
-            } else {
-                line.to_string()
-            }
-        })
-        .collect();
-    changed.then(|| out.concat())
+fn repair_download_contention_restore(confirm: bool) -> (bool, String) {
+    let run = |b: &str, a: &[&str]| run_ok(b, a);
+    crate::contention::restore(&contention_env(&run), confirm)
 }
 
 fn repair_alsa_headroom() -> (bool, String) {
@@ -2093,16 +2011,6 @@ mod tests {
         assert!(starvation_note(sclk, 60).is_none());
         assert!(starvation_note("0: 500Mhz\n1: 2400Mhz *\n", 99).is_none());
         assert!(parse_sclk("garbage").is_none());
-    }
-
-    #[test]
-    fn gameplay_download_toggle_is_flipped_in_place() {
-        let vdf = "\t\t\"AllowDownloadsDuringGameplay\"\t\t\"1\"\n\t\t\"Other\"\t\t\"1\"\n";
-        assert_eq!(
-            disallow_gameplay_downloads(vdf).unwrap(),
-            "\t\t\"AllowDownloadsDuringGameplay\"\t\t\"0\"\n\t\t\"Other\"\t\t\"1\"\n"
-        );
-        assert!(disallow_gameplay_downloads("\"AllowDownloadsDuringGameplay\" \"0\"\n").is_none());
     }
 
     #[test]
