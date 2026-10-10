@@ -426,7 +426,39 @@ fn check_download_contention() -> Option<Finding> {
             }
         }
     }
-    contention_finding(running_game_appid(), active, pending)
+    let starvation = drm_glob("device/pp_dpm_sclk").into_iter().find_map(|p| {
+        let sclk = fs::read_to_string(&p).ok()?;
+        let busy = read_trim(&p.with_file_name("gpu_busy_percent").to_string_lossy())?;
+        starvation_note(&sclk, busy.parse().ok()?)
+    });
+    contention_finding(running_game_appid(), active, pending, starvation)
+}
+
+/// `(current, max)` MHz from `pp_dpm_sclk` (`"1: 2400Mhz *"`, `*` = current).
+fn parse_sclk(text: &str) -> Option<(u32, u32)> {
+    let mut cur = None;
+    let mut max = 0;
+    for line in text.lines() {
+        let mhz: u32 = line
+            .split_whitespace()
+            .nth(1)?
+            .trim_end_matches(|c: char| c.is_ascii_alphabetic())
+            .parse()
+            .ok()?;
+        max = max.max(mhz);
+        if line.trim_end().ends_with('*') {
+            cur = Some(mhz);
+        }
+    }
+    Some((cur?, max))
+}
+
+/// The render thread can't feed the GPU: busy stays high while the clock sits
+/// well under max. A thermal or DPM cap shows the same clock with the GPU idle.
+fn starvation_note(sclk: &str, busy_percent: u32) -> Option<String> {
+    let (cur, max) = parse_sclk(sclk)?;
+    (busy_percent >= 90 && max > 0 && cur * 4 <= max * 3)
+        .then(|| format!("GPU starved: {busy_percent}% busy at {cur}/{max} MHz"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -498,18 +530,25 @@ fn contention_finding(
     game: Option<String>,
     active: Vec<String>,
     pending: Vec<String>,
+    starvation: Option<String>,
 ) -> Option<Finding> {
     let game = game?;
     if !active.is_empty() {
+        let corroboration = starvation.map(|s| format!("; {s}")).unwrap_or_default();
         return Some(finding(
             "download-contention",
             Severity::Warn,
             "Steam downloading during gameplay",
             format!(
-                "app {game} running while Steam actively downloads app(s) {} — decompression and disk writeback starve the game (stutter that graphics settings won't fix); pause downloads, or disable Steam → Settings → Downloads → Allow downloads during gameplay",
+                "app {game} running while Steam actively downloads app(s) {}{corroboration} — decompression and disk writeback starve the game (stutter that graphics settings won't fix); pause downloads, or disable Steam → Settings → Downloads → Allow downloads during gameplay",
                 active.join(", ")
             ),
-            None,
+            Some(repair_spec(
+                "download-contention",
+                "Drop Steam to idle CPU/IO priority now; turn off downloads during gameplay in Steam's config once Steam is closed",
+                false,
+                false,
+            )),
         ));
     }
     if !pending.is_empty() {
@@ -1048,6 +1087,7 @@ pub fn repair_typed(args: RepairArgs) -> RepairOutcome {
         "scx" => repair_scx(),
         "suspend-wakeup" => repair_suspend_wakeup(),
         "gpu-perf" => repair_gpu_perf(),
+        "download-contention" => repair_download_contention(args.confirm),
         "dev-toolchain" => repair_dev_toolchain(),
         "kde-apps" => repair_kde_apps(),
         "gaming-stack" => repair_gaming_stack(),
@@ -1102,6 +1142,134 @@ fn repair_os_updates() -> (bool, String) {
         false,
         "no supported OS update mechanism (rpm-ostree, pacman)".to_string(),
     )
+}
+
+/// Steam has no command to pause downloads, so the transient step lowers Steam's
+/// CPU and IO priority. The durable step flips an existing
+/// `AllowDownloadsDuringGameplay` to `0`; Steam rewrites its vdfs on exit, so it
+/// only runs while Steam is stopped. Without `confirm` it only reports the plan.
+fn repair_download_contention(confirm: bool) -> (bool, String) {
+    let pids = steam_pids();
+    let files: Vec<PathBuf> = steam_config_files()
+        .into_iter()
+        .filter(|f| {
+            fs::read_to_string(f)
+                .map(|t| disallow_gameplay_downloads(&t).is_some())
+                .unwrap_or(false)
+        })
+        .collect();
+    let mut plan = Vec::new();
+    if !pids.is_empty() {
+        plan.push(format!("renice 19 + idle IO class for Steam pids {pids:?}"));
+    }
+    if !files.is_empty() {
+        let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
+        plan.push(if pids.is_empty() {
+            format!("set AllowDownloadsDuringGameplay 0 in {}", list.join(", "))
+        } else {
+            format!(
+                "AllowDownloadsDuringGameplay is on in {}; close Steam and re-run to turn it off",
+                list.join(", ")
+            )
+        });
+    }
+    if plan.is_empty() {
+        return (
+            true,
+            "nothing to do: Steam not running and gameplay downloads already off".into(),
+        );
+    }
+    if !confirm {
+        return (
+            true,
+            format!("dry run (confirm to apply): {}", plan.join("; ")),
+        );
+    }
+    let mut done = Vec::new();
+    for pid in &pids {
+        let p = pid.to_string();
+        if run_ok("renice", &["-n", "19", "-p", &p]).is_none()
+            || run_ok("ionice", &["-c", "3", "-p", &p]).is_none()
+        {
+            return (false, format!("could not deprioritize Steam pid {pid}"));
+        }
+    }
+    if !pids.is_empty() {
+        done.push(format!("deprioritized Steam pids {pids:?}"));
+    }
+    if pids.is_empty() {
+        for f in &files {
+            let Some(new) = fs::read_to_string(f)
+                .ok()
+                .and_then(|t| disallow_gameplay_downloads(&t))
+            else {
+                continue;
+            };
+            if let Err(e) = crate::saves::fsx::atomic_write(
+                f,
+                new.as_bytes(),
+                crate::saves::fsx::NewMode::Umask,
+            ) {
+                return (false, format!("write {}: {e}", f.display()));
+            }
+            done.push(format!(
+                "turned off downloads during gameplay in {}",
+                f.display()
+            ));
+        }
+    }
+    (true, done.join("; "))
+}
+
+fn steam_pids() -> Vec<u32> {
+    let Ok(rd) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    let mut pids: Vec<u32> = rd
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            (read_trim(&e.path().join("comm").to_string_lossy())? == "steam").then_some(pid)
+        })
+        .collect();
+    pids.sort_unstable();
+    pids
+}
+
+/// Steam's global config plus each user's `localconfig.vdf`.
+fn steam_config_files() -> Vec<PathBuf> {
+    let Some(root) = crate::saves::layout::steam_root(&home()) else {
+        return Vec::new();
+    };
+    let mut files = vec![root.join("config/config.vdf")];
+    if let Ok(rd) = fs::read_dir(root.join("userdata")) {
+        files.extend(
+            rd.flatten()
+                .map(|e| e.path().join("config/localconfig.vdf")),
+        );
+    }
+    files.retain(|f| f.is_file());
+    files
+}
+
+/// `text` with every `"AllowDownloadsDuringGameplay" "1"` set to `"0"`, or
+/// `None` when no line enables it.
+fn disallow_gameplay_downloads(text: &str) -> Option<String> {
+    let mut changed = false;
+    let out: Vec<String> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let q: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            if q.as_slice() == ["AllowDownloadsDuringGameplay", "1"] {
+                changed = true;
+                let i = line.rfind("\"1\"").unwrap_or(0);
+                format!("{}\"0\"{}", &line[..i], &line[i + 3..])
+            } else {
+                line.to_string()
+            }
+        })
+        .collect();
+    changed.then(|| out.concat())
 }
 
 fn repair_alsa_headroom() -> (bool, String) {
@@ -1828,7 +1996,7 @@ mod tests {
 
     #[test]
     fn contention_is_silent_without_a_running_game() {
-        assert!(contention_finding(None, vec!["730".into()], vec![]).is_none());
+        assert!(contention_finding(None, vec!["730".into()], vec![], None).is_none());
     }
 
     #[test]
@@ -1847,13 +2015,18 @@ mod tests {
 
     #[test]
     fn contention_severity_ladder() {
-        let warn =
-            contention_finding(Some("1".into()), vec!["730".into()], vec!["440".into()]).unwrap();
+        let warn = contention_finding(
+            Some("1".into()),
+            vec!["730".into()],
+            vec!["440".into()],
+            Some("GPU starved: 97% busy at 1697/2400 MHz".into()),
+        )
+        .unwrap();
         assert!(matches!(warn.severity, Severity::Warn));
         assert!(warn.detail.contains("730"));
-        let info = contention_finding(Some("1".into()), vec![], vec!["440".into()]).unwrap();
+        let info = contention_finding(Some("1".into()), vec![], vec!["440".into()], None).unwrap();
         assert!(matches!(info.severity, Severity::Info));
-        let ok = contention_finding(Some("1".into()), vec![], vec![]).unwrap();
+        let ok = contention_finding(Some("1".into()), vec![], vec![], None).unwrap();
         assert!(matches!(ok.severity, Severity::Ok));
     }
 
@@ -1894,6 +2067,51 @@ mod tests {
                 ("440".to_string(), DownloadState::Idle),
                 ("730".to_string(), DownloadState::Active)
             ]
+        );
+    }
+
+    #[test]
+    fn warn_carries_starvation_and_a_confirm_gated_repair() {
+        let f = contention_finding(
+            Some("1".into()),
+            vec!["730".into()],
+            vec![],
+            Some("GPU starved: x".into()),
+        )
+        .unwrap();
+        assert!(f.detail.contains("GPU starved"));
+        let r = f.repair.unwrap();
+        assert_eq!(r.id, "download-contention");
+        assert!(!r.automatic);
+    }
+
+    #[test]
+    fn starvation_needs_high_busy_and_a_low_clock() {
+        let sclk = "0: 500Mhz\n1: 1697Mhz *\n2: 2400Mhz\n";
+        assert_eq!(parse_sclk(sclk), Some((1697, 2400)));
+        assert!(starvation_note(sclk, 97).unwrap().contains("1697/2400"));
+        assert!(starvation_note(sclk, 60).is_none());
+        assert!(starvation_note("0: 500Mhz\n1: 2400Mhz *\n", 99).is_none());
+        assert!(parse_sclk("garbage").is_none());
+    }
+
+    #[test]
+    fn gameplay_download_toggle_is_flipped_in_place() {
+        let vdf = "\t\t\"AllowDownloadsDuringGameplay\"\t\t\"1\"\n\t\t\"Other\"\t\t\"1\"\n";
+        assert_eq!(
+            disallow_gameplay_downloads(vdf).unwrap(),
+            "\t\t\"AllowDownloadsDuringGameplay\"\t\t\"0\"\n\t\t\"Other\"\t\t\"1\"\n"
+        );
+        assert!(disallow_gameplay_downloads("\"AllowDownloadsDuringGameplay\" \"0\"\n").is_none());
+    }
+
+    #[test]
+    fn contention_repair_is_dry_run_without_confirm() {
+        let (ok, msg) = repair_download_contention(false);
+        assert!(ok);
+        assert!(
+            msg.starts_with("dry run") || msg.starts_with("nothing to do"),
+            "{msg}"
         );
     }
 }
