@@ -21,7 +21,7 @@ JSON=0
 [ "${1:-}" = "--json" ] && { JSON=1; shift; }
 CMD="${1:-analyze}"; FILE="${2:-}"
 
-LOGDIR="${MANGO_LOGDIR:-$HOME/.local/share/raccoon/mangohud-logs}"
+LOGDIR="${MANGO_LOGDIR:-$HOME/.local/share/penguin/mangohud-logs}"
 MANGO_CONF="$HOME/.config/MangoHud/MangoHud.conf"
 WATCH_INTERVAL="${WATCH_INTERVAL:-5}"
 
@@ -234,7 +234,7 @@ notify_new_warns() {
     IFS='|' read -r id sev title detail tweak <<<"$x"
     [ "$sev" = WARN ] || continue
     case ",$PREV_WARN," in *",$id,"*) continue ;; esac    # already toasted this run
-    notify-send -u normal -a raccoon "raccoon: $title" "${detail}${tweak:+ - fix: $tweak}" 2>/dev/null || true
+    notify-send -u normal -a penguin "penguin: $title" "${detail}${tweak:+ - fix: $tweak}" 2>/dev/null || true
   done
   PREV_WARN="$(printf '%s\n' "${FINDINGS[@]}" | awk -F'|' '$2=="WARN"{printf "%s,",$1}')"
 }

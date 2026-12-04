@@ -1,6 +1,6 @@
-//! raccoon — gaming-box diagnostics/repair plugin for orca.
+//! penguin — gaming-box diagnostics/repair plugin for orca.
 //!
-//! A **backend-only** plugin (no `raccoon.` tool surface) contributing:
+//! A **backend-only** plugin (no `penguin.` tool surface) contributing:
 //! - a `diagnostics` backend: running on the gaming machine it diagnoses, it
 //!   inspects audio, CPU power mode, the scheduler, the GPU, and the shader
 //!   cache, and emits typed [`plugin_toolkit::contract::diagnostics::Finding`]s —
@@ -21,4 +21,4 @@ pub mod registration;
 pub mod saves;
 
 /// Registry name this plugin uses across the diagnostics domain.
-pub const PROVIDER: &str = "raccoon";
+pub const PROVIDER: &str = "penguin";

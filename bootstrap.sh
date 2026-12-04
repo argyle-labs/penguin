@@ -28,11 +28,14 @@ if [ "$ANY_CONCERN" = 0 ]; then WANT_DEV=1 WANT_DESKTOP=1 WANT_GAMING=1; fi
 install_timer() {
   echo "== Installing daily doctor timer (user)"
   mkdir -p "$HOME/.config/systemd/user"
-  sed "s#@HERE@#$HERE#g" "$HERE/systemd/raccoon-doctor.service" > "$HOME/.config/systemd/user/raccoon-doctor.service"
-  install -m644 "$HERE/systemd/raccoon-doctor.timer" "$HOME/.config/systemd/user/raccoon-doctor.timer"
+  # Drop the units installed under the plugin's former name.
+  systemctl --user disable --now raccoon-doctor.timer 2>/dev/null || true
+  rm -f "$HOME/.config/systemd/user/raccoon-doctor.service" "$HOME/.config/systemd/user/raccoon-doctor.timer"
+  sed "s#@HERE@#$HERE#g" "$HERE/systemd/penguin-doctor.service" > "$HOME/.config/systemd/user/penguin-doctor.service"
+  install -m644 "$HERE/systemd/penguin-doctor.timer" "$HOME/.config/systemd/user/penguin-doctor.timer"
   systemctl --user daemon-reload
-  systemctl --user enable --now raccoon-doctor.timer
-  echo "   enabled: $(systemctl --user is-enabled raccoon-doctor.timer)  (journalctl --user -u raccoon-doctor)"
+  systemctl --user enable --now penguin-doctor.timer
+  echo "   enabled: $(systemctl --user is-enabled penguin-doctor.timer)  (journalctl --user -u penguin-doctor)"
 }
 
 [ "$WANT_DEV" = 1 ]     && "$HERE/scripts/setup-dev.sh"

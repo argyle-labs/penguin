@@ -4,7 +4,7 @@
 //! `backup --preview --api` (a read-only scan) and does the copying itself.
 //!
 //! Runs unprivileged out of a plugin-private dir
-//! (`~/.local/share/orca/raccoon/ludusavi`) with its own `--config`, so the
+//! (`~/.local/share/orca/penguin/ludusavi`) with its own `--config`, so the
 //! user's own ludusavi setup is never read or touched. Only the pinned release
 //! is ever run (never a `ludusavi` on PATH), verified once per process.
 //!
@@ -263,7 +263,7 @@ impl Scanner for Ludusavi {
 }
 
 pub fn data_dir(home: &Path) -> PathBuf {
-    home.join(".local/share/orca/raccoon/ludusavi")
+    home.join(".local/share/orca/penguin/ludusavi")
 }
 
 /// The pinned ludusavi under `data`, downloading and verifying it on first

@@ -1,4 +1,4 @@
-//! Per-host sync state under `~/.local/share/orca/raccoon/game-saves/`:
+//! Per-host sync state under `~/.local/share/orca/penguin/game-saves/`:
 //!
 //! ```text
 //! index.json                       instance → title, from the last full scan
@@ -51,7 +51,7 @@ pub struct Store {
 impl Store {
     pub fn new(home: &Path) -> Self {
         Self {
-            root: home.join(".local/share/orca/raccoon/game-saves"),
+            root: home.join(".local/share/orca/penguin/game-saves"),
         }
     }
 

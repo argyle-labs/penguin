@@ -1,5 +1,5 @@
 [Unit]
-Description=Daily raccoon doctor check
+Description=Daily penguin doctor check
 
 [Timer]
 OnCalendar=daily

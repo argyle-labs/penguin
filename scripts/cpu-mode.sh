@@ -2,7 +2,7 @@
 # cpu-mode.sh - set / apply this machine's CPU power mode.
 #
 # The desired mode is a runtime orca setting (power:cpu {mode}), so you can flip
-# it per-host without editing the repo. raccoon maps the mode to a real tuned
+# it per-host without editing the repo. penguin maps the mode to a real tuned
 # profile and applies it - tuned owns the CPU governor + EPP here (amd-pstate-epp
 # on bragi), and its active profile persists across reboots, all cores.
 #
