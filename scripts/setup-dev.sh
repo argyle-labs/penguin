@@ -94,7 +94,7 @@ set_default_shell() {
   info "setting zsh as default shell"; chsh -s "$(command -v zsh)" && ok "default shell set to zsh"
 }
 
-echo "== raccoon dev toolchain ($(pkg_mgr))"
+echo "== penguin dev toolchain ($(pkg_mgr))"
 install_packages
 install_1password_cli
 install_gcloud

@@ -186,7 +186,7 @@ mod tests {
             ".config/systemd/user/evil.service",
             ".local/share/systemd/user/x",
             ".config/environment.d/x.conf",
-            ".local/share/orca/raccoon/game-saves/index.json",
+            ".local/share/orca/penguin/game-saves/index.json",
             ".orca/orca.db",
             ".local/bin/ls",
         ] {

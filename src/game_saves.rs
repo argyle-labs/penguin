@@ -113,6 +113,7 @@ fn with_host<T>(f: impl FnOnce(&Host) -> Result<T, String>) -> Result<T, String>
         .filter(|h| !h.is_empty())
         .ok_or("HOME is not set")?;
     let home = PathBuf::from(home);
+    crate::saves::adopt_raccoon_data(&home)?;
     let layout = Layout::detect(&home);
     let custom = custom_games();
     let ludusavi = Ludusavi::prepare(&layout, &custom)?;

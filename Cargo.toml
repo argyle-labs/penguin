@@ -1,5 +1,5 @@
 [package]
-name = "raccoon"
+name = "penguin"
 version = "0.1.0"
 edition = "2024"
 description = "Gaming-box diagnostics/repair for orca — audio, CPU power mode, scheduler, GPU, shader cache (Bazzite/CachyOS)"
@@ -8,7 +8,7 @@ description = "Gaming-box diagnostics/repair for orca — audio, CPU power mode,
 category = "gaming"
 
 [lib]
-name = "raccoon"
+name = "penguin"
 path = "src/lib.rs"
 # `rlib` retains the in-crate `#[cfg(test)]` harness + lets the workspace use it
 # as a normal Rust lib. The plugin ships as a `[[bin]]` (see `src/main.rs`) that
@@ -17,10 +17,10 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 [[bin]]
-name = "raccoon"
+name = "penguin"
 path = "src/main.rs"
 
-# raccoon is a **hybrid** plugin: an (empty) `raccoon.` tool surface plus one
+# penguin is a **hybrid** plugin: an (empty) `penguin.` tool surface plus one
 # `diagnostics` domain backend (see `src/registration.rs`). It inspects the local
 # gaming box (this plugin runs on the machine it diagnoses) and emits typed
 # findings + repairs through orca's diagnostics contract. The orca surface

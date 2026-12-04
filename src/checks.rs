@@ -92,7 +92,7 @@ fn repair_spec(id: &str, description: &str, automatic: bool, privileged: bool) -
         description: description.to_string(),
         automatic,
         privileged,
-        // raccoon repairs everything in-place; no managed-unit delegation.
+        // penguin repairs everything in-place; no managed-unit delegation.
         delegate: None,
     }
 }
@@ -165,7 +165,7 @@ fn check_alsa_headroom() -> Option<Finding> {
 }
 
 /// CPU power mode: desired is the runtime orca setting `power:cpu {mode}`;
-/// raccoon maps it to a tuned profile and checks the live profile matches.
+/// penguin maps it to a tuned profile and checks the live profile matches.
 fn check_cpu_mode() -> Option<Finding> {
     which("tuned-adm")?; // tuned not present — nothing to enforce
     let Some(mode) = orca_power_cpu_mode() else {
@@ -1293,7 +1293,7 @@ pub fn repair_typed(args: RepairArgs) -> RepairOutcome {
         "os-updates" => repair_os_updates(),
         "os-updates-probe" => pm_install(&["pacman-contrib"]),
         "orca-unit-restart" => repair_orca_unit_collision(),
-        other => (false, format!("raccoon has no repair '{other}'")),
+        other => (false, format!("penguin has no repair '{other}'")),
     };
     RepairOutcome {
         id: args.repair_id,
@@ -1929,7 +1929,7 @@ fn orca_power_cpu_mode() -> Option<String> {
         mode: String,
     }
     let json = crate::config::row_json("power", "cpu")
-        .inspect_err(|e| plugin_toolkit::tracing::warn!("[raccoon] {e}"))
+        .inspect_err(|e| plugin_toolkit::tracing::warn!("[penguin] {e}"))
         .ok()??;
     let cpu: Cpu = serde_json::from_str(&json).ok()?;
     Some(cpu.mode)
@@ -2229,7 +2229,7 @@ mod tests {
 
     #[test]
     fn repair_unknown_id_reports_not_ok() {
-        let out = repair(r#"{"provider":"raccoon","repair_id":"nope"}"#).expect("encodes");
+        let out = repair(r#"{"provider":"penguin","repair_id":"nope"}"#).expect("encodes");
         let o: RepairOutcome = serde_json::from_str(&out).unwrap();
         assert!(!o.ok);
         assert!(o.message.contains("no repair"));

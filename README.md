@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="assets/icon-256.png" width="120" alt="raccoon" />
+  <img src="assets/icon-256.png" width="120" alt="penguin" />
 </p>
 
-# raccoon
+# penguin
 
 Opinionated, reproducible setup for a Linux **desktop** — the dev/desktop base,
 practical KDE apps, and the gaming stack with the system tweaks that make it all
@@ -19,14 +19,14 @@ known-good state.
 
 ## As an orca diagnostics plugin
 
-raccoon is also an **orca plugin** (a Rust subprocess plugin) that registers a provider in
+penguin is also an **orca plugin** (a Rust subprocess plugin) that registers a provider in
 orca's `diagnostics` capability domain. Running on the gaming box, it emits typed
 `Finding`s (with optional repairs) that surface uniformly on orca's MCP / CLI /
 REST — no bespoke scripts required:
 
 ```bash
 orca diagnostics diagnose                                   # typed findings across all providers
-orca diagnostics repair --provider raccoon --repair-id cpu-mode
+orca diagnostics repair --provider penguin --repair-id cpu-mode
 ```
 
 Checks (each a typed `Finding` + optional `Repair`):
@@ -38,7 +38,7 @@ Checks (each a typed `Finding` + optional `Repair`):
 - **Provisioning** (setup over orca — the repair installs what's missing):
   **dev-toolchain**, **kde-apps**, **gaming-stack**. These are the orca-native
   form of the three `scripts/setup-*.sh`, so a box can be brought up with
-  `orca diagnostics repair --provider raccoon --repair-id dev-toolchain` (etc.)
+  `orca diagnostics repair --provider penguin --repair-id dev-toolchain` (etc.)
   and stays drift-checked afterward. Package installs are privileged and
   non-automatic (printed if `sudo` isn't cached).
 
@@ -50,7 +50,7 @@ Build the plugin (a `[[bin]]` for the target box, spawned by orca's plugin loade
 ```bash
 cargo build --release                                       # host
 cargo zigbuild --release --target x86_64-unknown-linux-gnu  # cross-compile for a Linux box
-# install the resulting lib{raccoon}.so via orca's plugin install path
+# install the resulting lib{penguin}.so via orca's plugin install path
 ```
 
 The plugin needs an orca daemon that provides the `diagnostics` domain
@@ -58,10 +58,10 @@ The plugin needs an orca daemon that provides the `diagnostics` domain
 
 ## Game-save backups
 
-raccoon also contributes the `game-saves` backup KIND. Discovery is delegated to
-[Ludusavi](https://github.com/mtkennerly/ludusavi) (PCGamingWiki-backed). raccoon
+penguin also contributes the `game-saves` backup KIND. Discovery is delegated to
+[Ludusavi](https://github.com/mtkennerly/ludusavi) (PCGamingWiki-backed). penguin
 only ever runs the pinned release (v0.31.0): it downloads it once into
-`~/.local/share/orca/raccoon/ludusavi/`, checks the tarball's and the binary's
+`~/.local/share/orca/penguin/ludusavi/`, checks the tarball's and the binary's
 pinned sha256, and runs it with a private `--config` there, so your own ludusavi
 setup is never touched. Roots handed to it: Steam (plus library folders), Heroic
 (native + flatpak config) and the non-Heroic wine prefixes under `~/Games`.
@@ -129,8 +129,8 @@ Both feed the Steam library, so everything ends up as tiles in Gaming Mode.
 ## Quick start
 
 ```bash
-git clone https://github.com/argyle-labs/raccoon.git
-cd raccoon
+git clone https://github.com/argyle-labs/penguin.git
+cd penguin
 ./bootstrap.sh            # desktop/dev base + gaming launchers + configs
                          #   --no-base skips the dev base; --timer adds the doctor timer
 ```

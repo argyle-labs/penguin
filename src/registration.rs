@@ -1,6 +1,6 @@
 //! Domain backends for the backend-only export.
 //!
-//! - one `diagnostics` domain provider (`raccoon`) exposing two ops —
+//! - one `diagnostics` domain provider (`penguin`) exposing two ops —
 //!   `diagnose` and `repair`. The typed [`DiagnosticsProvider`] impl delegates
 //!   to the detection + remediation logic in [`crate::checks`]; the toolkit's
 //!   `diagnostics::dispatch_op` handles op routing and arg (de)coding.
@@ -22,14 +22,14 @@ use plugin_toolkit::serde_json::Value;
 use crate::game_saves::{GameSavesKind, KIND};
 
 /// Bridge invoke-prefix for the `game-saves` backup KIND.
-const BACKUP_PREFIX: &str = "raccoon.__backup_game_saves";
+const BACKUP_PREFIX: &str = "penguin.__backup_game_saves";
 
 /// The `backup_kind` backend def for `game-saves`, opted into `backup.sync`.
 pub fn backup_backend_def() -> BackendDef {
     syncable_backup_kind_backend_def(KIND, BACKUP_PREFIX)
 }
 
-/// Escape-hatch dispatcher for `raccoon.__backup_game_saves.*`. Returns `None`
+/// Escape-hatch dispatcher for `penguin.__backup_game_saves.*`. Returns `None`
 /// for anything else so the builder falls through to the next dispatcher.
 pub fn backup_dispatcher(tool: &str, args: Value) -> Option<Result<Value, Value>> {
     let op = tool
@@ -38,10 +38,10 @@ pub fn backup_dispatcher(tool: &str, args: Value) -> Option<Result<Value, Value>
     Some(dispatch_kind_op(&GameSavesKind, op, args))
 }
 
-/// The diagnostics provider raccoon advertises.
-pub struct RaccoonDiagnostics;
+/// The diagnostics provider penguin advertises.
+pub struct PenguinDiagnostics;
 
-impl DiagnosticsProvider for RaccoonDiagnostics {
+impl DiagnosticsProvider for PenguinDiagnostics {
     fn name(&self) -> &str {
         crate::PROVIDER
     }

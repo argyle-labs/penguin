@@ -141,7 +141,7 @@ restarted"); `--repair` reinstalls and reloads.
 ### CPU power mode (performance / balanced / powersave)
 A downclocking CPU is a secondary cause of crackle/stutter (late audio/frame
 wakeups under load). The desired mode is a **runtime orca setting** the machine
-owns — `power:cpu {mode}` — just like `display:target`. raccoon maps the mode to
+owns — `power:cpu {mode}` — just like `display:target`. penguin maps the mode to
 a real `tuned` profile (tuned owns the governor + EPP here — bragi is
 amd-pstate-epp — and persists the active profile across reboots, all cores):
 

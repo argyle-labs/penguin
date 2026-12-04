@@ -31,7 +31,21 @@ pub mod state;
 
 use std::collections::BTreeMap;
 
+use std::path::Path;
+
 use plugin_toolkit::hash::sha256_hex;
+
+/// Moves state written under the plugin's former name (`raccoon`) to the
+/// current data root, once, so a renamed install keeps its sync base.
+pub fn adopt_raccoon_data(home: &Path) -> Result<(), String> {
+    let old = home.join(".local/share/orca/raccoon");
+    let new = home.join(".local/share/orca/penguin");
+    if !old.is_dir() || new.exists() {
+        return Ok(());
+    }
+    std::fs::rename(&old, &new)
+        .map_err(|e| format!("move {} -> {}: {e}", old.display(), new.display()))
+}
 
 /// The backup instance for a ludusavi game title: identical on every host.
 /// Lowercase `[a-z0-9-]`; when the slug drops more than case and spaces
@@ -92,14 +106,14 @@ pub(crate) mod testutil {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, SystemTime};
 
-    /// Self-deleting scratch dir (raccoon carries no `tempfile` dep).
+    /// Self-deleting scratch dir (penguin carries no `tempfile` dep).
     pub struct TempDir(PathBuf);
 
     impl TempDir {
         pub fn new() -> Self {
             static N: AtomicU32 = AtomicU32::new(0);
             let p = std::env::temp_dir().join(format!(
-                "raccoon-test-{}-{}",
+                "penguin-test-{}-{}",
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
@@ -130,7 +144,7 @@ pub(crate) mod testutil {
     /// process-wide, so setting it here would race concurrent tests.
     #[cfg(unix)]
     pub fn under_umask_022(name: &str) -> bool {
-        const CHILD: &str = "RACCOON_TEST_UMASK_022";
+        const CHILD: &str = "PENGUIN_TEST_UMASK_022";
         if std::env::var_os(CHILD).is_some() {
             unsafe { libc::umask(0o022) };
             return true;
@@ -160,7 +174,24 @@ pub(crate) mod testutil {
 
 #[cfg(test)]
 mod tests {
-    use super::game_id;
+    use super::testutil::TempDir;
+    use super::{adopt_raccoon_data, game_id};
+
+    #[test]
+    fn raccoon_data_moves_to_penguin_once() {
+        let t = TempDir::new();
+        let old = t.path().join(".local/share/orca/raccoon/game-saves");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("index.json"), "{}").unwrap();
+        adopt_raccoon_data(t.path()).unwrap();
+        let new = t
+            .path()
+            .join(".local/share/orca/penguin/game-saves/index.json");
+        assert!(new.is_file());
+        assert!(!t.path().join(".local/share/orca/raccoon").exists());
+        adopt_raccoon_data(t.path()).unwrap();
+        assert!(new.is_file());
+    }
 
     #[test]
     fn game_ids_are_stable_and_lossy_titles_are_hashed() {

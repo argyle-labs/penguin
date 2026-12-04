@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# doctor.sh - diagnose a raccoon-managed gaming box: compare the known-good
+# doctor.sh - diagnose a penguin-managed gaming box: compare the known-good
 # declarative state (this repo's configs) against what's live, and report drift
 # as issues. Optionally repair the ones that are safe to re-apply.
 #
@@ -88,7 +88,7 @@ check_alsa_headroom() {
 }
 
 # CPU power mode: desired mode is a runtime orca setting (power:cpu {mode}); the
-# machine owns its goal like display:target. raccoon maps it to a tuned profile
+# machine owns its goal like display:target. penguin maps it to a tuned profile
 # (tuned owns governor+EPP here and persists the profile across reboots). Warn on
 # drift; the fix is privileged (sudo tuned-adm), so non-auto. Silent when orca
 # has no mode set for this host (nothing to enforce).
