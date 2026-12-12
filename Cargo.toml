@@ -1,6 +1,7 @@
 [package]
 name = "penguin"
 version = "0.1.0"
+license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2024"
 description = "Gaming-box diagnostics/repair for orca — audio, CPU power mode, scheduler, GPU, shader cache (Bazzite/CachyOS)"
 
