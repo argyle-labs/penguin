@@ -203,4 +203,4 @@ docs/NOTES.md                # field notes / gotchas (Battle.net, umu, gamescope
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+PolyForm Strict 1.0.0 — see [LICENSE](LICENSE).
