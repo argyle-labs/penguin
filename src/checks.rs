@@ -10,6 +10,7 @@ use std::process::Command;
 use plugin_toolkit::contract::diagnostics::{
     DiagnoseArgs, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
 };
+use plugin_toolkit::path::which;
 use plugin_toolkit::serde_json;
 use serde::Deserialize;
 
@@ -1976,13 +1977,6 @@ fn drm_cards(connectors: bool) -> Vec<PathBuf> {
     }
     out.sort();
     out
-}
-
-pub(crate) fn which(bin: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|d| d.join(bin))
-        .find(|p| p.is_file())
 }
 
 /// Run a command, returning its stdout on success or the first stderr line.
