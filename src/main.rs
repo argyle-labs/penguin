@@ -7,7 +7,6 @@ use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("penguin")
-        .version(env!("CARGO_PKG_VERSION"))
         .diagnostics(penguin::registration::PenguinDiagnostics)
         .backend(
             penguin::registration::backup_backend_def(),
