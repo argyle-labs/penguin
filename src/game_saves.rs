@@ -1148,6 +1148,7 @@ mod tests {
             note: None,
             system: String::new(),
             writer: None,
+            payload_digest: None,
         })
         .unwrap()
     }
